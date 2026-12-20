@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skywave Studio</title>
+<style>
+  :root { --bg:#0e1116; --panel:#161b22; --line:#262d36; --text:#e6edf3; --dim:#8b949e; --accent:#3fb6ff; --on:#2ea043; --warn:#d29922; --bad:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 20px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; letter-spacing:.5px; }
+  header .live { width:10px; height:10px; border-radius:50%; background:var(--bad); box-shadow:0 0 8px var(--bad); }
+  main { display:grid; grid-template-columns: 1.1fr 1fr; gap:16px; padding:16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); margin:0 0 10px; }
+  .np-title { font-size:24px; font-weight:600; }
+  .np-artist { font-size:16px; color:var(--dim); }
+  .bar { height:4px; background:var(--line); border-radius:2px; margin:12px 0 6px; overflow:hidden; }
+  .bar > div { height:100%; background:var(--accent); width:0; transition:width 1s linear; }
+  .row { display:flex; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:0; }
+  .row .main { flex:1; min-width:0; }
+  .row .main div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sub { color:var(--dim); font-size:12px; }
+  .tag { font-size:11px; padding:1px 6px; border-radius:8px; border:1px solid var(--line); color:var(--dim); }
+  .tag.voice { color:var(--warn); border-color:var(--warn); }
+  .tag.director { color:var(--accent); border-color:var(--accent); }
+  .tag.manual { color:var(--on); border-color:var(--on); }
+  button { background:#21262d; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 10px; cursor:pointer; font:inherit; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#00121f; border-color:var(--accent); font-weight:600; }
+  button.small { padding:2px 7px; font-size:12px; }
+  input, textarea, select { background:#0d1117; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; width:100%; }
+  textarea { min-height:54px; resize:vertical; }
+  label { display:block; color:var(--dim); font-size:12px; margin:8px 0 3px; }
+  .toggle { display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); }
+  .switch { width:44px; height:24px; border-radius:12px; background:var(--line); position:relative; cursor:pointer; border:0; padding:0; }
+  .switch::after { content:""; position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:#fff; transition:left .15s; }
+  .switch.on { background:var(--on); } .switch.on::after { left:23px; }
+  .switch:disabled { opacity:.4; cursor:not-allowed; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .scroll { max-height:420px; overflow:auto; }
+  .note { color:var(--dim); font-size:12px; margin-top:6px; }
+  #toast { position:fixed; bottom:16px; right:16px; background:var(--panel); border:1px solid var(--accent); padding:10px 14px; border-radius:8px; display:none; }
+  audio { width:100%; margin-top:10px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="live" title="On air"></div>
+  <h1 id="station">Skywave Studio</h1>
+  <span class="sub" id="libinfo"></span>
+  <span style="flex:1"></span>
+  <span class="sub" id="clock"></span>
+</header>
+<main>
+  <div style="display:flex; flex-direction:column; gap:16px">
+    <section>
+      <h2>On air</h2>
+      <div class="np-title" id="npTitle">Waiting for the first song…</div>
+      <div class="np-artist" id="npArtist"></div>
+      <div class="bar"><div id="npBar"></div></div>
+      <div class="sub" id="npTime"></div>
+      <div style="display:flex; gap:8px; margin-top:10px">
+        <button onclick="skip()">Skip ⏭</button>
+        <button onclick="listen()">Listen 🎧</button>
+      </div>
+      <audio id="player" controls preload="none" style="display:none"></audio>
+    </section>
+
+    <section>
+      <h2>Up next (the log)</h2>
+      <div id="log"></div>
+      <div style="display:flex; gap:8px; margin-top:10px">
+        <button onclick="api('/api/log/clear',{}).then(()=>toast('Rebuilding the log…'))">Rebuild log</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Library</h2>
+      <div class="grid2">
+        <input id="q" placeholder="Search artist, title, album" oninput="search()">
+        <select id="cat" onchange="search()"><option value="">All categories</option></select>
+      </div>
+      <div id="results" class="scroll" style="margin-top:8px"></div>
+      <div style="margin-top:8px"><button onclick="scan()">Rescan music folder</button></div>
+    </section>
+  </div>
+
+  <div style="display:flex; flex-direction:column; gap:16px">
+    <section>
+      <h2>AI</h2>
+      <div class="toggle"><div><b>AI program director</b><div class="sub">Claude plans the log from your library, format and time of day</div></div><button class="switch" id="sw_ai_director" onclick="flip('ai_director')"></button></div>
+      <div class="toggle"><div><b>AI voice tracking</b><div class="sub">DJ breaks written by Claude, voiced by ElevenLabs</div></div><button class="switch" id="sw_voice_tracking" onclick="flip('voice_tracking')"></button></div>
+      <div class="note" id="aiStatus"></div>
+      <div style="display:flex; gap:8px; margin-top:10px">
+        <button class="primary" onclick="plan()">Plan the next 8 songs now</button>
+      </div>
+      <div class="note" id="planNote"></div>
+      <label>Put a DJ break on next (leave blank and the AI writes it)</label>
+      <div style="display:flex; gap:8px"><input id="say" placeholder="e.g. Big shout-out to everyone listening tonight"><button onclick="sayIt()">Queue</button></div>
+    </section>
+
+    <section>
+      <h2>Station</h2>
+      <div class="grid2">
+        <div><label>Station name</label><input id="s_station_name"></div>
+        <div><label>Voice break every N songs</label><input id="s_voice_every_n_songs" type="number" min="1"></div>
+        <div><label>Artist separation (minutes)</label><input id="s_artist_separation_min" type="number"></div>
+        <div><label>Song separation (minutes)</label><input id="s_title_separation_min" type="number"></div>
+      </div>
+      <label>Format (what the station sounds like; the AI follows this)</label><textarea id="s_format"></textarea>
+      <label>DJ persona</label><textarea id="s_dj_persona"></textarea>
+      <label>Clock: category order, comma separated (blank = all categories in turn)</label><input id="s_clock" placeholder="Power, Gold, Recurrent, Power, New">
+      <div style="margin-top:10px"><button class="primary" onclick="saveSettings()">Save</button></div>
+    </section>
+
+    <section>
+      <h2>Played</h2>
+      <div id="history" class="scroll"></div>
+    </section>
+  </div>
+</main>
+<div id="toast"></div>
+<script>
+const FIELDS = ["station_name","voice_every_n_songs","artist_separation_min","title_separation_min","format","dj_persona","clock"];
+let S = null, settingsLoaded = false;
+
+async function api(path, body, method) {
+  const opt = body === undefined ? {} : { method: method || "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body) };
+  const r = await fetch(path, opt);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(data.detail || ("Error " + r.status)); throw new Error(data.detail); }
+  return data;
+}
+function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500); }
+function esc(s) { return (s ?? "").toString().replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function mmss(s) { if (!s && s !== 0) return ""; s = Math.max(0, Math.round(s)); return Math.floor(s/60) + ":" + String(s%60).padStart(2,"0"); }
+function hhmm(ts) { return new Date(ts*1000).toLocaleTimeString([], {hour:"numeric", minute:"2-digit"}); }
+
+async function refresh() {
+  try { S = await api("/api/state"); } catch { return; }
+  document.getElementById("station").textContent = S.settings.station_name;
+  document.getElementById("libinfo").textContent = `${S.library.tracks} songs · ${S.library.hours} h · ${S.library.categories.length} categories`;
+  const np = S.now;
+  document.getElementById("npTitle").textContent = np ? (np.title || "Untitled") : "Waiting for the first song…";
+  document.getElementById("npArtist").textContent = np ? (np.artist || "") + (np.kind === "voice" ? "  ·  DJ break" : "") : "";
+  if (np && np.duration) {
+    const el = Date.now()/1000 - np.aired_at;
+    document.getElementById("npBar").style.width = Math.min(100, el/np.duration*100) + "%";
+    document.getElementById("npTime").textContent = `${mmss(el)} / ${mmss(np.duration)}`;
+  } else { document.getElementById("npBar").style.width = "0"; document.getElementById("npTime").textContent = ""; }
+
+  document.getElementById("log").innerHTML = S.upcoming.map(u => {
+    const voice = u.kind === "voice";
+    const title = voice ? (u.text ? esc(u.text) : (u.status === "pending" ? "<i>writing + voicing…</i>" : "DJ break")) : esc(u.title);
+    const sub = voice ? "DJ break" : `${esc(u.artist)} · ${esc(u.category)} · ${mmss(u.duration)}`;
+    const tag = voice ? `<span class="tag voice">voice</span>` : `<span class="tag ${u.source}">${u.source}</span>`;
+    return `<div class="row"><div class="main"><div>${title}</div><div class="sub">${sub}</div></div>${tag}
+      <button class="small" onclick="move(${u.id},'up')">↑</button><button class="small" onclick="move(${u.id},'down')">↓</button>
+      <button class="small" onclick="removeItem(${u.id})">✕</button></div>`;
+  }).join("") || `<div class="sub">The log is empty. Add music to the music folder and press Rescan.</div>`;
+
+  document.getElementById("history").innerHTML = S.history.map(h =>
+    `<div class="row"><div class="sub" style="width:64px">${hhmm(h.aired_at)}</div><div class="main"><div>${esc(h.title)}</div><div class="sub">${esc(h.artist)}${h.kind==="voice"?" · DJ break":""}${h.source==="live"?" · LIVE":""}</div></div></div>`).join("");
+
+  for (const k of ["ai_director","voice_tracking"]) {
+    const b = document.getElementById("sw_"+k);
+    b.classList.toggle("on", S.settings[k] === "on");
+    b.disabled = k === "ai_director" ? !S.ai.claude : !S.ai.voice;
+  }
+  document.getElementById("aiStatus").textContent =
+    (S.ai.claude ? `Claude connected (${S.ai.model}). ` : "Claude not connected: add ANTHROPIC_API_KEY to .env. ") +
+    (S.ai.voice ? "ElevenLabs connected." : "ElevenLabs not connected: add ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID.");
+  if (S.ai.last_plan && S.ai.last_plan.at) document.getElementById("planNote").textContent = `Last plan ${S.ai.last_plan.at.slice(11,16)}: ${S.ai.last_plan.notes}`;
+
+  const cat = document.getElementById("cat");
+  if (cat.options.length - 1 !== S.library.categories.length) {
+    cat.innerHTML = `<option value="">All categories</option>` + S.library.categories.map(c => `<option>${esc(c)}</option>`).join("");
+  }
+  if (!settingsLoaded) { for (const f of FIELDS) document.getElementById("s_"+f).value = S.settings[f] ?? ""; settingsLoaded = true; }
+}
+
+let searchT;
+function search() { clearTimeout(searchT); searchT = setTimeout(async () => {
+  const q = encodeURIComponent(document.getElementById("q").value), c = encodeURIComponent(document.getElementById("cat").value);
+  const rows = await api(`/api/library?q=${q}&category=${c}&limit=100`);
+  document.getElementById("results").innerHTML = rows.map(t =>
+    `<div class="row"><div class="main"><div>${esc(t.title)}</div><div class="sub">${esc(t.artist)} · ${esc(t.category)} · ${mmss(t.duration)} · played ${t.play_count}×</div></div>
+     <button class="small" onclick="requestTrack(${t.id})">Play next</button></div>`).join("") || `<div class="sub">No matches.</div>`;
+}, 250); }
+
+async function requestTrack(id) { await api("/api/log/request", {track_id:id}); toast("Added as the next song"); refresh(); }
+async function removeItem(id) { await api(`/api/log/${id}`, {}, "DELETE"); refresh(); }
+async function move(id, direction) { await api(`/api/log/${id}/move`, {direction}); refresh(); }
+async function skip() { await api("/api/skip", {}); toast("Skipped"); setTimeout(refresh, 1500); }
+async function scan() { toast("Scanning…"); const r = await api("/api/library/scan", {}); toast(`Library: +${r.added} new, ${r.total} total`); refresh(); search(); }
+async function flip(k) { const v = S.settings[k] === "on" ? "off" : "on"; await api("/api/settings", {[k]: v}); refresh(); }
+async function plan() { toast("The AI director is planning…"); try { const r = await api("/api/director/plan", {}); toast(`Planned ${r.songs} songs`); } catch {} refresh(); }
+async function sayIt() { const el = document.getElementById("say"); await api("/api/voice/break", {text: el.value}); el.value = ""; toast("DJ break queued next"); refresh(); }
+async function saveSettings() { const b = {}; for (const f of FIELDS) b[f] = document.getElementById("s_"+f).value; await api("/api/settings", b); toast("Saved"); refresh(); }
+function listen() { const p = document.getElementById("player"); p.style.display = "block"; p.src = `${location.protocol}//${location.hostname}:8000/radio.mp3`; p.play(); }
+
+setInterval(() => document.getElementById("clock").textContent = new Date().toLocaleString([], {weekday:"short", hour:"numeric", minute:"2-digit", second:"2-digit"}), 1000);
+refresh(); search(); setInterval(refresh, 3000);
+</script>
+</body>
+</html>

@@ -1,0 +1,99 @@
+import sqlite3
+import threading
+from contextlib import contextmanager
+
+from . import config
+
+_lock = threading.RLock()
+_conn: sqlite3.Connection | None = None
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracks (
+  id INTEGER PRIMARY KEY,
+  path TEXT UNIQUE NOT NULL,
+  title TEXT, artist TEXT, album TEXT, genre TEXT, year INTEGER,
+  duration REAL, category TEXT NOT NULL DEFAULT 'General',
+  gain_db REAL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  play_count INTEGER NOT NULL DEFAULT 0,
+  last_played REAL,
+  added_at REAL NOT NULL,
+  mtime REAL
+);
+CREATE INDEX IF NOT EXISTS tracks_cat ON tracks(category, enabled);
+CREATE TABLE IF NOT EXISTS log (
+  id INTEGER PRIMARY KEY,
+  position REAL NOT NULL,
+  kind TEXT NOT NULL,              -- song | voice
+  track_id INTEGER,
+  path TEXT,                       -- for voice items once rendered
+  text TEXT,                       -- voice break script
+  status TEXT NOT NULL DEFAULT 'ready',  -- ready | pending | failed | sent
+  source TEXT NOT NULL DEFAULT 'rotation', -- rotation | director | manual
+  note TEXT,
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history (
+  id INTEGER PRIMARY KEY,
+  aired_at REAL NOT NULL,
+  log_id INTEGER, track_id INTEGER,
+  kind TEXT, title TEXT, artist TEXT, source TEXT
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+def conn() -> sqlite3.Connection:
+    global _conn
+    if _conn is None:
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        _conn = sqlite3.connect(config.DB_PATH, check_same_thread=False, isolation_level=None)
+        _conn.row_factory = sqlite3.Row
+        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.executescript(SCHEMA)
+        for k, v in config.DEFAULT_SETTINGS.items():
+            _conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+    return _conn
+
+
+@contextmanager
+def tx():
+    with _lock:
+        c = conn()
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            yield c
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
+
+def q(sql: str, args=()) -> list[sqlite3.Row]:
+    with _lock:
+        return conn().execute(sql, args).fetchall()
+
+
+def q1(sql: str, args=()):
+    rows = q(sql, args)
+    return rows[0] if rows else None
+
+
+def ex(sql: str, args=()) -> int:
+    with _lock:
+        cur = conn().execute(sql, args)
+        return cur.lastrowid
+
+
+def get_settings() -> dict[str, str]:
+    return {r["key"]: r["value"] for r in q("SELECT key, value FROM settings")}
+
+
+def setting(key: str) -> str:
+    r = q1("SELECT value FROM settings WHERE key=?", (key,))
+    return r["value"] if r else config.DEFAULT_SETTINGS.get(key, "")
+
+
+def set_setting(key: str, value: str) -> None:
+    ex("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+       (key, value))

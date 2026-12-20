@@ -1,0 +1,173 @@
+"""The log: what plays next. Rotation rules fill it; the AI director can fill it instead;
+humans can always insert, remove and reorder items."""
+import logging
+import random
+import threading
+import time
+
+from . import db, library
+
+log = logging.getLogger("skywave.scheduler")
+_fill_lock = threading.Lock()
+
+
+def _recent_cutoffs() -> tuple[float, float]:
+    now = time.time()
+    a = float(db.setting("artist_separation_min") or 60) * 60
+    t = float(db.setting("title_separation_min") or 180) * 60
+    return now - a, now - t
+
+
+def _blocked() -> tuple[set[str], set[int]]:
+    """Artists and tracks that would break separation rules (aired recently or already in the log)."""
+    a_cut, t_cut = _recent_cutoffs()
+    artists = {(r["artist"] or "").lower() for r in db.q(
+        "SELECT artist FROM history WHERE kind='song' AND aired_at>?", (a_cut,))}
+    tracks = {r["track_id"] for r in db.q(
+        "SELECT track_id FROM history WHERE kind='song' AND aired_at>?", (t_cut,))}
+    for r in db.q("""SELECT t.id, t.artist FROM log l JOIN tracks t ON t.id=l.track_id
+                     WHERE l.status IN ('ready','pending','sent') AND l.kind='song'"""):
+        artists.add((r["artist"] or "").lower())
+        tracks.add(r["id"])
+    artists.discard("")
+    return artists, tracks
+
+
+def eligible(category: str | None = None, limit: int = 200) -> list[dict]:
+    artists, tracks = _blocked()
+    sql = "SELECT * FROM tracks WHERE enabled=1"
+    args: list = []
+    if category:
+        sql += " AND category=?"
+        args.append(category)
+    sql += " ORDER BY COALESCE(last_played, 0) ASC, play_count ASC"
+    out = []
+    for r in db.q(sql, args):
+        if r["id"] in tracks or (r["artist"] or "").lower() in artists:
+            continue
+        out.append(dict(r))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _clock() -> list[str]:
+    raw = db.setting("clock").strip()
+    cats = library.categories()
+    if raw:
+        wanted = [c.strip() for c in raw.split(",") if c.strip()]
+        valid = [c for c in wanted if c in cats]
+        if valid:
+            return valid
+    return cats
+
+
+def _clock_position() -> int:
+    r = db.q1("SELECT value FROM settings WHERE key='clock_pos'")
+    return int(r["value"]) if r else 0
+
+
+def pick_by_rotation() -> dict | None:
+    clock = _clock()
+    if not clock:
+        return None
+    pos = _clock_position()
+    for step in range(len(clock)):
+        cat = clock[(pos + step) % len(clock)]
+        cands = eligible(cat, limit=5)
+        if cands:
+            db.set_setting("clock_pos", str((pos + step + 1) % len(clock)))
+            return random.choice(cands)
+    # Rules too strict for a small library: relax to least-recently-played overall.
+    any_track = db.q1("""SELECT * FROM tracks WHERE enabled=1
+                         AND id NOT IN (SELECT track_id FROM log WHERE status IN ('ready','pending') AND track_id IS NOT NULL)
+                         ORDER BY COALESCE(last_played,0) ASC LIMIT 1""")
+    return dict(any_track) if any_track else None
+
+
+def _tail_position() -> float:
+    r = db.q1("SELECT MAX(position) p FROM log WHERE status IN ('ready','pending')")
+    return (r["p"] or 0) + 1 if r else 1.0
+
+
+def append(kind: str, track_id: int | None = None, source: str = "rotation", note: str | None = None,
+           text: str | None = None, status: str = "ready", position: float | None = None) -> int:
+    pos = position if position is not None else _tail_position()
+    return db.ex("""INSERT INTO log(position, kind, track_id, text, status, source, note, created_at)
+                    VALUES (?,?,?,?,?,?,?,?)""", (pos, kind, track_id, text, status, source, note, time.time()))
+
+
+def insert_next(track_id: int) -> int:
+    # A request replaces any copy of the same song already waiting in the log.
+    db.ex("UPDATE log SET status='removed' WHERE track_id=? AND status IN ('ready','pending')", (track_id,))
+    r = db.q1("SELECT MIN(position) p FROM log WHERE status IN ('ready','pending')")
+    pos = (r["p"] - 1) if r and r["p"] is not None else 1.0
+    return append("song", track_id, source="manual", note="Requested", position=pos)
+
+
+def upcoming(limit: int = 30) -> list[dict]:
+    rows = db.q("""SELECT l.*, t.title, t.artist, t.category, t.duration FROM log l
+                   LEFT JOIN tracks t ON t.id=l.track_id
+                   WHERE l.status IN ('ready','pending') ORDER BY l.position LIMIT ?""", (limit,))
+    return [dict(r) for r in rows]
+
+
+def songs_since_last_voice_in_log() -> int:
+    n = 0
+    items = [dict(r) for r in db.q("""SELECT kind FROM history ORDER BY aired_at DESC LIMIT 20""")]
+    items = list(reversed(items)) + [{"kind": u["kind"]} for u in upcoming()]
+    for it in reversed(items):
+        if it["kind"] == "voice":
+            break
+        n += 1
+    return n
+
+
+def fill(target: int) -> None:
+    """Top the log up to `target` items using the rotation rules."""
+    from . import voice  # local import to avoid cycles
+
+    with _fill_lock:
+        guard = 0
+        while len(upcoming()) < target and guard < 50:
+            guard += 1
+            if voice.enabled() and songs_since_last_voice_in_log() >= int(db.setting("voice_every_n_songs") or 3):
+                append("voice", status="pending", source="rotation")
+                continue
+            t = pick_by_rotation()
+            if not t:
+                return
+            append("song", t["id"])
+
+
+def pop_next() -> dict | None:
+    """Hand the next playable item to the playout engine."""
+    with db.tx() as c:
+        rows = c.execute("""SELECT l.*, t.path AS track_path, t.title, t.artist, t.gain_db FROM log l
+                            LEFT JOIN tracks t ON t.id=l.track_id
+                            WHERE l.status IN ('ready','pending') ORDER BY l.position""").fetchall()
+        for r in rows:
+            if r["kind"] == "voice" and (r["status"] != "ready" or not r["path"]):
+                # Voice break not rendered in time: drop it rather than wait (no dead air).
+                c.execute("UPDATE log SET status='failed', note=COALESCE(note,'')||' skipped: not ready' WHERE id=?",
+                          (r["id"],))
+                continue
+            c.execute("UPDATE log SET status='sent' WHERE id=?", (r["id"],))
+            return dict(r)
+    return None
+
+
+def mark_aired(log_id: int | None, title: str | None, artist: str | None, source: str | None) -> None:
+    item = db.q1("SELECT * FROM log WHERE id=?", (log_id,)) if log_id else None
+    kind = item["kind"] if item else ("live" if source == "live" else "other")
+    track_id = item["track_id"] if item else None
+    now = time.time()
+    db.ex("""INSERT INTO history(aired_at, log_id, track_id, kind, title, artist, source)
+             VALUES (?,?,?,?,?,?,?)""", (now, log_id, track_id, kind, title, artist, source))
+    if item:
+        db.ex("UPDATE log SET status='aired' WHERE id=?", (log_id,))
+        # Anything handed to playout before this item but never reported (skipped while
+        # buffered) is closed out so it stops counting against the separation rules.
+        db.ex("UPDATE log SET status='missed' WHERE status='sent' AND position<?", (item["position"],))
+    if track_id:
+        db.ex("UPDATE tracks SET last_played=?, play_count=play_count+1 WHERE id=?", (now, track_id))

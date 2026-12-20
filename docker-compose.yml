@@ -1,0 +1,49 @@
+# Skywave: our own AI radio automation + streaming stack.
+# Start:  cp .env.example .env  (edit it)  then  docker compose up -d --build
+services:
+  icecast:
+    image: libretime/icecast:2.4.4
+    restart: unless-stopped
+    environment:
+      ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-changeme-source}
+      ICECAST_ADMIN_PASSWORD: ${ICECAST_ADMIN_PASSWORD:-changeme-admin}
+      ICECAST_RELAY_PASSWORD: ${ICECAST_ADMIN_PASSWORD:-changeme-admin}
+      ICECAST_HOSTNAME: ${PUBLIC_HOSTNAME:-localhost}
+      ICECAST_MAX_CLIENTS: ${ICECAST_MAX_CLIENTS:-200}
+    ports:
+      - "${STREAM_PORT:-8000}:8000"
+
+  playout:
+    image: savonet/liquidsoap:v2.3.3
+    restart: unless-stopped
+    depends_on: [icecast, app]
+    command: ["/etc/skywave/radio.liq"]
+    environment:
+      TZ: ${TZ:-America/Chicago}
+      ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:-changeme-source}
+      LIVE_DJ_PASSWORD: ${LIVE_DJ_PASSWORD:-changeme-live}
+      STATION_NAME: ${STATION_NAME:-Skywave Radio}
+      APP_URL: http://app:8080
+      PLAYOUT_TOKEN: ${PLAYOUT_TOKEN:-changeme-internal}
+    volumes:
+      - ./liquidsoap:/etc/skywave:ro
+      - ${MUSIC_DIR:-./music}:/music:ro
+      - ./data:/data
+    ports:
+      - "${LIVE_DJ_PORT:-8005}:8005"   # live DJ input (BUTT / Mixxx connect here)
+
+  app:
+    build: ./app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: ${TZ:-America/Chicago}
+      MUSIC_DIR: /music
+      DATA_DIR: /data
+      LIQUIDSOAP_HOST: playout
+      LIQUIDSOAP_PORT: "1234"
+    volumes:
+      - ${MUSIC_DIR:-./music}:/music:ro
+      - ./data:/data
+    ports:
+      - "${DASHBOARD_PORT:-8080}:8080"
