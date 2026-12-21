@@ -79,6 +79,12 @@
       </div>
     </section>
 
+    <section id="spotifyBox" style="display:none">
+      <h2>Spotify show</h2>
+      <div id="spotifyPlayer"></div>
+      <div class="note">Press play here and the radio on this page pauses, then comes back when the show stops. This plays on this page only, not on the stream.</div>
+    </section>
+
     <section>
       <h2>Shows</h2>
       <div style="display:flex; gap:8px"><input id="showLink" placeholder="Paste a Spotify or Apple Podcasts link, RSS address, or show name"><button onclick="addShow()">Add</button></div>
@@ -122,6 +128,7 @@
       </div>
       <label>Format (what the station sounds like; the AI follows this)</label><textarea id="s_format"></textarea>
       <label>DJ persona</label><textarea id="s_dj_persona"></textarea>
+      <label>Spotify show link (blank = no Spotify player)</label><input id="s_spotify_show">
       <label>Clock: category order, comma separated (blank = all categories in turn)</label><input id="s_clock" placeholder="Power, Gold, Recurrent, Power, New">
       <div style="margin-top:10px"><button class="primary" onclick="saveSettings()">Save</button></div>
     </section>
@@ -134,7 +141,7 @@
 </main>
 <div id="toast"></div>
 <script>
-const FIELDS = ["station_name","voice_every_n_songs","songs_between_shows","artist_separation_min","title_separation_min","format","dj_persona","clock"];
+const FIELDS = ["station_name","voice_every_n_songs","songs_between_shows","artist_separation_min","title_separation_min","format","dj_persona","clock","spotify_show"];
 let S = null, settingsLoaded = false;
 
 async function api(path, body, method) {
@@ -190,6 +197,32 @@ async function refresh() {
     cat.innerHTML = `<option value="">All categories</option>` + S.library.categories.map(c => `<option>${esc(c)}</option>`).join("");
   }
   if (!settingsLoaded) { for (const f of FIELDS) document.getElementById("s_"+f).value = S.settings[f] ?? ""; settingsLoaded = true; }
+  spotifyPlayer(S.settings.spotify_show);
+}
+
+let spotifyShown = "", radioHeld = false;
+function spotifyPlayer(link) {
+  const id = ((link || "").match(/show[/:]([A-Za-z0-9]{22})/) || [])[1] || "";
+  if (id === spotifyShown) return;
+  spotifyShown = id;
+  document.getElementById("spotifyBox").style.display = id ? "" : "none";
+  if (!id) { document.getElementById("spotifyPlayer").replaceChildren(); showPlaying(false); return; }
+  const make = api => {
+    const slot = document.createElement("div");
+    document.getElementById("spotifyPlayer").replaceChildren(slot);
+    api.createController(slot, {uri: "spotify:show:" + id, width: "100%", height: 232},
+      c => c.addListener("playback_update", e => showPlaying(!e.data.isPaused)));
+  };
+  if (window.spotifyApi) return make(window.spotifyApi);
+  window.onSpotifyIframeApiReady = api => { window.spotifyApi = api; make(api); };
+  const s = document.createElement("script"); s.src = "https://open.spotify.com/embed/iframe-api/v1"; s.async = true;
+  document.body.append(s);
+}
+// Hold the radio on this page while the show plays; bring it back only if it was on.
+function showPlaying(on) {
+  const p = document.getElementById("player");
+  if (on && !p.paused) { p.pause(); radioHeld = true; }
+  else if (!on && radioHeld) { radioHeld = false; listen(); }
 }
 
 let choices = [];

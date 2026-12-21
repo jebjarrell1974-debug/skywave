@@ -45,4 +45,6 @@ DEFAULT_SETTINGS = {
     "voice_tracking": "off",
     "voice_every_n_songs": "3",
     "songs_between_shows": "2",
+    # A show that is only on Spotify: played on the dashboard through Spotify's own player.
+    "spotify_show": "https://open.spotify.com/show/033JNI1rasI7PBObCVDCmk",
 }
