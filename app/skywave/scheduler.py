@@ -238,11 +238,43 @@ def songs_since_last_voice_in_log() -> int:
     return n
 
 
+def place_due_drop(d: dict) -> int:
+    """Put a scheduled show where it will actually air inside its own hour.
+
+    ⚠️ NOT at the tail: with a 6-deep queue of 5-minute records a show appended behind them
+    airs ~30 minutes late and can slip past the hour it belongs to, losing that airing.
+    ⚠️ NOT at MIN(position)-1 either: Liquidsoap PREFETCHES, so the item it is already holding
+    is marked 'sent' and is invisible to a ready/pending query. Inserting ahead of it puts the
+    show behind a record that is already on the way out, which is how two shows once played
+    back to back. Place it strictly between the last held item and the next waiting one.
+    """
+    sent = db.q1("SELECT MAX(position) p FROM log WHERE status='sent'")
+    nxt = db.q1("SELECT MIN(position) p FROM log WHERE status IN ('ready','pending')")
+    sp = dict(sent)["p"] if sent and dict(sent)["p"] is not None else None
+    rp = dict(nxt)["p"] if nxt and dict(nxt)["p"] is not None else None
+    if rp is None:
+        pos = (sp + 1.0) if sp is not None else 1.0
+    elif sp is None or sp >= rp:
+        pos = rp - 0.5
+    else:
+        pos = (sp + rp) / 2.0
+    return append("song", d["id"], source="drop", note="scheduled show", position=pos)
+
+
 def fill(target: int) -> None:
     """Top the log up to `target` items using the rotation rules."""
     from . import voice  # local import to avoid cycles
 
     with _fill_lock:
+        # ⭐ A due show is placed FIRST and REGARDLESS of queue depth. Inside the loop it was
+        # unreachable whenever the queue sat at or above target (which is most of the time), and
+        # the voice branch appends two items so it routinely overshoots. due_drop() self-guards
+        # against duplicates, so calling it on every fill is safe.
+        due = due_drop()
+        if due:
+            place_due_drop(due)
+            log.info("scheduled show placed: %s", due.get("title"))
+
         guard = 0
         while len(upcoming()) < target and guard < 50:
             guard += 1
@@ -256,10 +288,6 @@ def fill(target: int) -> None:
                 nxt = pick_by_rotation()
                 if nxt:
                     append("song", nxt["id"])
-                continue
-            d = due_drop()
-            if d:
-                append("song", d["id"], source="drop", note="daily drop")
                 continue
             t = pick_by_rotation()
             if not t:
