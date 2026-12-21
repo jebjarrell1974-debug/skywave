@@ -129,6 +129,9 @@ def test_spotify_link_finds_the_public_feed(sky, monkeypatch):  # noqa: F811
 def test_milestone_1_database_is_upgraded(sky):  # noqa: F811
     db = sky["db"]
     db.ex("ALTER TABLE log DROP COLUMN episode_id")
+    db.ex("ALTER TABLE tracks DROP COLUMN pool")
+    db.ex("ALTER TABLE tracks DROP COLUMN intro_sec")
     db._conn.close()
     db._conn = None
     assert db.q("SELECT episode_id FROM log") == []
+    assert sky["library"].scan(measure_loudness=False)["updated"] == 12

@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS tracks (
   title TEXT, artist TEXT, album TEXT, genre TEXT, year INTEGER,
   duration REAL, category TEXT NOT NULL DEFAULT 'General',
   gain_db REAL,
+  pool TEXT,                       -- DJ pool the file came from
+  intro_sec REAL,                  -- measured talk-over window; -1 = none
   enabled INTEGER NOT NULL DEFAULT 1,
   play_count INTEGER NOT NULL DEFAULT 0,
   last_played REAL,
@@ -65,6 +67,17 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
+def _add_missing_columns(c: sqlite3.Connection) -> None:
+    """Bring a database made by an earlier version up to date."""
+    for table, column, kind in (("log", "episode_id", "INTEGER"), ("tracks", "pool", "TEXT"),
+                                ("tracks", "intro_sec", "REAL")):
+        if column in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}:
+            continue
+        c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        if column == "pool":
+            c.execute("UPDATE tracks SET mtime=NULL")  # the next scan re-reads every file and fills it in
+
+
 def conn() -> sqlite3.Connection:
     global _conn
     if _conn is None:
@@ -73,8 +86,7 @@ def conn() -> sqlite3.Connection:
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.executescript(SCHEMA)
-        if "episode_id" not in {r["name"] for r in _conn.execute("PRAGMA table_info(log)")}:
-            _conn.execute("ALTER TABLE log ADD COLUMN episode_id INTEGER")  # databases from milestone 1
+        _add_missing_columns(_conn)
         for k, v in config.DEFAULT_SETTINGS.items():
             _conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
     return _conn
