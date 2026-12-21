@@ -9,6 +9,7 @@ def env(name: str, default: str = "") -> str:
 MUSIC_DIR = Path(env("MUSIC_DIR", "/music"))
 DATA_DIR = Path(env("DATA_DIR", "/data"))
 VOICE_DIR = DATA_DIR / "voice"
+SHOWS_DIR = DATA_DIR / "shows"
 DB_PATH = DATA_DIR / "skywave.db"
 
 STATION_NAME = env("STATION_NAME", "Skywave Radio")
@@ -27,6 +28,9 @@ ELEVENLABS_MODEL = env("ELEVENLABS_MODEL", "eleven_multilingual_v2")
 
 AUDIO_EXTS = {".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wav"}
 
+# Downloaded episodes are deleted after this many days.
+SHOW_KEEP_DAYS = int(env("SHOW_KEEP_DAYS", "14"))
+
 # How many items the log keeps ready ahead of air.
 LOG_AHEAD = 6
 
@@ -40,4 +44,5 @@ DEFAULT_SETTINGS = {
     "ai_director": "off",
     "voice_tracking": "off",
     "voice_every_n_songs": "3",
+    "songs_between_shows": "2",
 }

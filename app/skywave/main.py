@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
-from . import ai, config, db, director, library, scheduler, voice
+from . import ai, config, db, director, library, scheduler, shows, voice
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("skywave")
@@ -48,10 +48,22 @@ def _worker() -> None:
             if director.enabled() and ahead < 4:
                 director.plan()
             scheduler.fill(config.LOG_AHEAD)  # rotation always tops up, so the log never runs dry
+            shows.queue_due()
             voice.render_pending()
         except Exception:
             log.exception("worker loop error")
         time.sleep(3)
+
+
+def _shows_worker() -> None:
+    # Separate thread: slow downloads must never hold up the log.
+    while True:
+        try:
+            shows.refresh_all()
+            shows.download_new()
+        except Exception:
+            log.exception("shows worker error")
+        time.sleep(60)
 
 
 @asynccontextmanager
@@ -59,6 +71,7 @@ async def lifespan(_app: FastAPI):
     db.conn()
     config.VOICE_DIR.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=_worker, daemon=True, name="skywave-worker").start()
+    threading.Thread(target=_shows_worker, daemon=True, name="skywave-shows").start()
     yield
 
 
@@ -86,6 +99,11 @@ def playout_next() -> str:
         return _annotate({"skywave_id": item["id"], "title": "DJ break",
                           "artist": db.setting("station_name")}, item["path"])
     gain = item.get("gain_db")
+    if item["kind"] == "show":
+        # Short crossfade so music never covers the end of the talking.
+        return _annotate({"skywave_id": item["id"], "title": item["title"], "artist": item["artist"],
+                          "liq_cross_duration": "0.5", "liq_fade_in": "0.", "liq_fade_out": "0.",
+                          "liq_amplify": f"{gain:.2f} dB" if gain is not None else None}, item["track_path"])
     return _annotate({"skywave_id": item["id"],
                       "liq_amplify": f"{gain:.2f} dB" if gain is not None else None}, item["track_path"])
 
@@ -112,6 +130,10 @@ def _now_playing() -> dict | None:
     if not r:
         return None
     d = dict(r)
+    if d.get("kind") == "show":
+        e = db.q1("SELECT e.duration FROM log l JOIN episodes e ON e.id=l.episode_id WHERE l.id=?", (d["log_id"],))
+        if e:
+            d.update(dict(e))
     if d.get("track_id"):
         t = db.q1("SELECT duration, category, album, year FROM tracks WHERE id=?", (d["track_id"],))
         if t:
@@ -122,7 +144,7 @@ def _now_playing() -> dict | None:
 @app.get("/api/public/nowplaying")
 def public_now_playing() -> dict:
     np = _now_playing()
-    nxt = next((u for u in scheduler.upcoming(5) if u["kind"] == "song"), None)
+    nxt = next((u for u in scheduler.upcoming(5) if u["kind"] in ("song", "show")), None)
     return {
         "station": db.setting("station_name"),
         "now": {k: np.get(k) for k in ("title", "artist", "album", "year", "aired_at", "duration")} if np else None,
@@ -211,9 +233,53 @@ def log_move(log_id: int, m: Move) -> dict:
 
 @app.post("/api/log/clear", dependencies=[Depends(admin)])
 def log_clear() -> dict:
-    """Drop the automatic part of the log (keeps manual requests); it refills within seconds."""
-    db.ex("UPDATE log SET status='removed' WHERE status IN ('ready','pending') AND source!='manual'")
+    """Drop the automatic part of the log (keeps manual requests and shows); it refills within seconds."""
+    db.ex("UPDATE log SET status='removed' WHERE status IN ('ready','pending') AND source!='manual' AND kind!='show'")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- shows (podcasts)
+@app.get("/api/shows", dependencies=[Depends(admin)])
+def shows_list() -> list[dict]:
+    return shows.listing()
+
+
+class ShowLink(BaseModel):
+    link: str
+
+
+@app.post("/api/shows", dependencies=[Depends(admin)])
+def shows_add(s: ShowLink) -> dict:
+    """Add a show from a Spotify or Apple Podcasts link, an RSS address, or a name.
+    Returns {"added": show} or, when several shows match, {"choices": [...]}."""
+    try:
+        return shows.add(s.link)
+    except shows.ShowError as e:
+        raise HTTPException(400, str(e))
+
+
+class ShowToggle(BaseModel):
+    auto_air: bool
+
+
+@app.post("/api/shows/{show_id}", dependencies=[Depends(admin)])
+def shows_toggle(show_id: int, t: ShowToggle) -> dict:
+    db.ex("UPDATE shows SET auto_air=? WHERE id=?", (int(t.auto_air), show_id))
+    return {"ok": True}
+
+
+@app.delete("/api/shows/{show_id}", dependencies=[Depends(admin)])
+def shows_remove(show_id: int) -> dict:
+    shows.remove(show_id)
+    return {"ok": True}
+
+
+@app.post("/api/episodes/{episode_id}/play", dependencies=[Depends(admin)])
+def episode_play(episode_id: int) -> dict:
+    try:
+        return {"log_id": shows.play_now(episode_id)}
+    except shows.ShowError as e:
+        raise HTTPException(400, str(e))
 
 
 def _liquidsoap(cmd: str) -> str:
