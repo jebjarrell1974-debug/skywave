@@ -26,6 +26,7 @@
   .sub { color:var(--dim); font-size:12px; }
   .tag { font-size:11px; padding:1px 6px; border-radius:8px; border:1px solid var(--line); color:var(--dim); }
   .tag.voice { color:var(--warn); border-color:var(--warn); }
+  .tag.show { color:#bc8cff; border-color:#bc8cff; }
   .tag.director { color:var(--accent); border-color:var(--accent); }
   .tag.manual { color:var(--on); border-color:var(--on); }
   button { background:#21262d; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 10px; cursor:pointer; font:inherit; }
@@ -78,6 +79,19 @@
       </div>
     </section>
 
+    <section id="spotifyBox" style="display:none">
+      <h2>Spotify show</h2>
+      <div id="spotifyPlayer"></div>
+      <div class="note">Press play here and the radio on this page pauses, then comes back when the show stops. This plays on this page only, not on the stream.</div>
+    </section>
+
+    <section>
+      <h2>Shows</h2>
+      <div style="display:flex; gap:8px"><input id="showLink" placeholder="Paste a Spotify or Apple Podcasts link, RSS address, or show name"><button onclick="addShow()">Add</button></div>
+      <div id="showChoices"></div>
+      <div id="shows" class="scroll" style="margin-top:8px"></div>
+    </section>
+
     <section>
       <h2>Library</h2>
       <div class="grid2">
@@ -108,11 +122,13 @@
       <div class="grid2">
         <div><label>Station name</label><input id="s_station_name"></div>
         <div><label>Voice break every N songs</label><input id="s_voice_every_n_songs" type="number" min="1"></div>
+        <div><label>Songs between show episodes</label><input id="s_songs_between_shows" type="number" min="0"></div>
         <div><label>Artist separation (minutes)</label><input id="s_artist_separation_min" type="number"></div>
         <div><label>Song separation (minutes)</label><input id="s_title_separation_min" type="number"></div>
       </div>
       <label>Format (what the station sounds like; the AI follows this)</label><textarea id="s_format"></textarea>
       <label>DJ persona</label><textarea id="s_dj_persona"></textarea>
+      <label>Spotify show link (blank = no Spotify player)</label><input id="s_spotify_show">
       <label>Clock: category order, comma separated (blank = all categories in turn)</label><input id="s_clock" placeholder="Power, Gold, Recurrent, Power, New">
       <div style="margin-top:10px"><button class="primary" onclick="saveSettings()">Save</button></div>
     </section>
@@ -125,7 +141,7 @@
 </main>
 <div id="toast"></div>
 <script>
-const FIELDS = ["station_name","voice_every_n_songs","artist_separation_min","title_separation_min","format","dj_persona","clock"];
+const FIELDS = ["station_name","voice_every_n_songs","songs_between_shows","artist_separation_min","title_separation_min","format","dj_persona","clock","spotify_show"];
 let S = null, settingsLoaded = false;
 
 async function api(path, body, method) {
@@ -156,8 +172,8 @@ async function refresh() {
   document.getElementById("log").innerHTML = S.upcoming.map(u => {
     const voice = u.kind === "voice";
     const title = voice ? (u.text ? esc(u.text) : (u.status === "pending" ? "<i>writing + voicing…</i>" : "DJ break")) : esc(u.title);
-    const sub = voice ? "DJ break" : `${esc(u.artist)} · ${esc(u.category)} · ${mmss(u.duration)}`;
-    const tag = voice ? `<span class="tag voice">voice</span>` : `<span class="tag ${u.source}">${u.source}</span>`;
+    const sub = voice ? "DJ break" : u.kind === "show" ? `${esc(u.artist)} · ${mmss(u.duration)}` : `${esc(u.artist)} · ${esc(u.category)} · ${mmss(u.duration)}`;
+    const tag = voice ? `<span class="tag voice">voice</span>` : u.kind === "show" ? `<span class="tag show">show</span>` : `<span class="tag ${u.source}">${u.source}</span>`;
     return `<div class="row"><div class="main"><div>${title}</div><div class="sub">${sub}</div></div>${tag}
       <button class="small" onclick="move(${u.id},'up')">↑</button><button class="small" onclick="move(${u.id},'down')">↓</button>
       <button class="small" onclick="removeItem(${u.id})">✕</button></div>`;
@@ -181,7 +197,54 @@ async function refresh() {
     cat.innerHTML = `<option value="">All categories</option>` + S.library.categories.map(c => `<option>${esc(c)}</option>`).join("");
   }
   if (!settingsLoaded) { for (const f of FIELDS) document.getElementById("s_"+f).value = S.settings[f] ?? ""; settingsLoaded = true; }
+  spotifyPlayer(S.settings.spotify_show);
 }
+
+let spotifyShown = "", radioHeld = false;
+function spotifyPlayer(link) {
+  const id = ((link || "").match(/show[/:]([A-Za-z0-9]{22})/) || [])[1] || "";
+  if (id === spotifyShown) return;
+  spotifyShown = id;
+  document.getElementById("spotifyBox").style.display = id ? "" : "none";
+  if (!id) { document.getElementById("spotifyPlayer").replaceChildren(); showPlaying(false); return; }
+  const make = api => {
+    const slot = document.createElement("div");
+    document.getElementById("spotifyPlayer").replaceChildren(slot);
+    api.createController(slot, {uri: "spotify:show:" + id, width: "100%", height: 232},
+      c => c.addListener("playback_update", e => showPlaying(!e.data.isPaused)));
+  };
+  if (window.spotifyApi) return make(window.spotifyApi);
+  window.onSpotifyIframeApiReady = api => { window.spotifyApi = api; make(api); };
+  const s = document.createElement("script"); s.src = "https://open.spotify.com/embed/iframe-api/v1"; s.async = true;
+  document.body.append(s);
+}
+// Hold the radio on this page while the show plays; bring it back only if it was on.
+function showPlaying(on) {
+  const p = document.getElementById("player");
+  if (on && !p.paused) { p.pause(); radioHeld = true; }
+  else if (!on && radioHeld) { radioHeld = false; listen(); }
+}
+
+let choices = [];
+async function loadShows() {
+  let rows; try { rows = await api("/api/shows"); } catch { return; }
+  document.getElementById("shows").innerHTML = rows.map(s =>
+    `<div class="row"><div class="main"><div><b>${esc(s.title)}</b></div><div class="sub">${s.error ? "Problem: " + esc(s.error) : esc(s.author) + (s.auto_air ? " · new episodes air on their own" : " · only when you press Play next")}</div></div>
+      <button class="small" onclick="toggleShow(${s.id},${!s.auto_air})">Auto: ${s.auto_air ? "on" : "off"}</button><button class="small" onclick="removeShow(${s.id})">Remove</button></div>` +
+    s.episodes.map(e => `<div class="row"><div class="main"><div>${esc(e.title)}</div><div class="sub">${new Date(e.published*1000).toLocaleDateString()} · ${e.duration ? mmss(e.duration) + " · " : ""}${{new:"downloading",ready:"waiting its turn",queued:"in the log",aired:"played",skipped:"older episode",failed:"download failed"}[e.status]}</div></div>
+      <button class="small" onclick="playEpisode(${e.id})">Play next</button></div>`).join("")).join("") || `<div class="sub">No shows yet.</div>`;
+}
+async function addShow(link) {
+  const el = document.getElementById("showLink"); link = link || el.value.trim(); if (!link) return;
+  toast("Looking up the show…");
+  const r = await api("/api/shows", {link}), box = document.getElementById("showChoices");
+  choices = r.choices || [];
+  box.innerHTML = choices.map((c, i) => `<div class="row"><div class="main"><div>${esc(c.title)}</div><div class="sub">${esc(c.author)}</div></div><button class="small" onclick="addShow(choices[${i}].feed_url)">Add</button></div>`).join("");
+  if (r.added) { el.value = ""; toast(`Added ${r.added.title}`); loadShows(); } else toast("Pick the right show");
+}
+async function toggleShow(id, auto_air) { await api(`/api/shows/${id}`, {auto_air}); loadShows(); }
+async function removeShow(id) { await api(`/api/shows/${id}`, {}, "DELETE"); loadShows(); }
+async function playEpisode(id) { toast("Getting the episode…"); await api(`/api/episodes/${id}/play`, {}); toast("Episode is on next"); refresh(); loadShows(); }
 
 let searchT;
 function search() { clearTimeout(searchT); searchT = setTimeout(async () => {
@@ -204,7 +267,7 @@ async function saveSettings() { const b = {}; for (const f of FIELDS) b[f] = doc
 function listen() { const p = document.getElementById("player"); p.style.display = "block"; p.src = `${location.protocol}//${location.hostname}:8000/radio.mp3`; p.play(); }
 
 setInterval(() => document.getElementById("clock").textContent = new Date().toLocaleString([], {weekday:"short", hour:"numeric", minute:"2-digit", second:"2-digit"}), 1000);
-refresh(); search(); setInterval(refresh, 3000);
+refresh(); search(); loadShows(); setInterval(refresh, 3000); setInterval(loadShows, 20000);
 </script>
 </body>
 </html>

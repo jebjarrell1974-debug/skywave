@@ -1,6 +1,7 @@
 """The log: what plays next. Rotation rules fill it; the AI director can fill it instead;
 humans can always insert, remove and reorder items."""
 import logging
+import os
 import re
 import random
 import threading
@@ -151,10 +152,12 @@ def _tail_position() -> float:
 
 
 def append(kind: str, track_id: int | None = None, source: str = "rotation", note: str | None = None,
-           text: str | None = None, status: str = "ready", position: float | None = None) -> int:
+           text: str | None = None, status: str = "ready", position: float | None = None,
+           episode_id: int | None = None) -> int:
     pos = position if position is not None else _tail_position()
-    return db.ex("""INSERT INTO log(position, kind, track_id, text, status, source, note, created_at)
-                    VALUES (?,?,?,?,?,?,?,?)""", (pos, kind, track_id, text, status, source, note, time.time()))
+    return db.ex("""INSERT INTO log(position, kind, track_id, episode_id, text, status, source, note, created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?)""",
+                 (pos, kind, track_id, episode_id, text, status, source, note, time.time()))
 
 
 def insert_next(track_id: int) -> int:
@@ -165,9 +168,27 @@ def insert_next(track_id: int) -> int:
     return append("song", track_id, source="manual", note="Requested", position=pos)
 
 
+def insert_show(episode_id: int, source: str = "show") -> int:
+    """Put a show episode on as the next item, after whatever playout has already fetched."""
+    db.ex("UPDATE log SET status='removed' WHERE episode_id=? AND status IN ('ready','pending')", (episode_id,))
+    first = db.q1("SELECT MIN(position) p FROM log WHERE status IN ('ready','pending')")["p"]
+    sent = db.q1("SELECT MAX(position) p FROM log WHERE status='sent'")["p"]
+    if first is None:
+        pos = (sent or 0) + 1
+    elif sent is not None and sent < first:
+        pos = (sent + first) / 2
+    else:
+        pos = first - 1
+    log_id = append("show", source=source, position=pos, episode_id=episode_id)
+    db.ex("UPDATE episodes SET status='queued' WHERE id=?", (episode_id,))
+    return log_id
+
+
 def upcoming(limit: int = 30) -> list[dict]:
-    rows = db.q("""SELECT l.*, t.title, t.artist, t.category, t.duration FROM log l
+    rows = db.q("""SELECT l.*, COALESCE(t.title, e.title) title, COALESCE(t.artist, s.title) artist,
+                          t.category, COALESCE(t.duration, e.duration) duration FROM log l
                    LEFT JOIN tracks t ON t.id=l.track_id
+                   LEFT JOIN episodes e ON e.id=l.episode_id LEFT JOIN shows s ON s.id=e.show_id
                    WHERE l.status IN ('ready','pending') ORDER BY l.position LIMIT ?""", (limit,))
     return [dict(r) for r in rows]
 
@@ -215,14 +236,19 @@ def fill(target: int) -> None:
 def pop_next() -> dict | None:
     """Hand the next playable item to the playout engine."""
     with db.tx() as c:
-        rows = c.execute("""SELECT l.*, t.path AS track_path, t.title, t.artist, t.gain_db FROM log l
-                            LEFT JOIN tracks t ON t.id=l.track_id
+        rows = c.execute("""SELECT l.*, COALESCE(t.path, e.path) AS track_path, COALESCE(t.title, e.title) title,
+                                   COALESCE(t.artist, s.title) artist, COALESCE(t.gain_db, e.gain_db) gain_db
+                            FROM log l LEFT JOIN tracks t ON t.id=l.track_id
+                            LEFT JOIN episodes e ON e.id=l.episode_id LEFT JOIN shows s ON s.id=e.show_id
                             WHERE l.status IN ('ready','pending') ORDER BY l.position""").fetchall()
         for r in rows:
             if r["kind"] == "voice" and (r["status"] != "ready" or not r["path"]):
                 # Voice break not rendered in time: drop it rather than wait (no dead air).
                 c.execute("UPDATE log SET status='failed', note=COALESCE(note,'')||' skipped: not ready' WHERE id=?",
                           (r["id"],))
+                continue
+            if r["kind"] == "show" and not (r["track_path"] and os.path.exists(r["track_path"])):
+                c.execute("UPDATE log SET status='failed', note='episode file missing' WHERE id=?", (r["id"],))
                 continue
             c.execute("UPDATE log SET status='sent' WHERE id=?", (r["id"],))
             return dict(r)
@@ -241,5 +267,7 @@ def mark_aired(log_id: int | None, title: str | None, artist: str | None, source
         # Anything handed to playout before this item but never reported (skipped while
         # buffered) is closed out so it stops counting against the separation rules.
         db.ex("UPDATE log SET status='missed' WHERE status='sent' AND position<?", (item["position"],))
+    if item and item["episode_id"]:
+        db.ex("UPDATE episodes SET status='aired' WHERE id=?", (item["episode_id"],))
     if track_id:
         db.ex("UPDATE tracks SET last_played=?, play_count=play_count+1 WHERE id=?", (now, track_id))

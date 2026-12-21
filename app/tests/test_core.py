@@ -25,7 +25,7 @@ def sky(tmp_path, monkeypatch):
     for m in [m for m in sys.modules if m.startswith("skywave")]:
         del sys.modules[m]
     mods = {n: importlib.import_module(f"skywave.{n}") for n in
-            ["config", "db", "library", "scheduler", "ai", "director", "voice", "main"]}
+            ["config", "db", "library", "scheduler", "ai", "director", "voice", "shows", "main"]}
     mods["library"].scan(measure_loudness=False)
     return mods
 

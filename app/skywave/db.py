@@ -24,8 +24,9 @@ CREATE INDEX IF NOT EXISTS tracks_cat ON tracks(category, enabled);
 CREATE TABLE IF NOT EXISTS log (
   id INTEGER PRIMARY KEY,
   position REAL NOT NULL,
-  kind TEXT NOT NULL,              -- song | voice
+  kind TEXT NOT NULL,              -- song | voice | show
   track_id INTEGER,
+  episode_id INTEGER,              -- for show items
   path TEXT,                       -- for voice items once rendered
   text TEXT,                       -- voice break script
   status TEXT NOT NULL DEFAULT 'ready',  -- ready | pending | failed | sent
@@ -39,6 +40,27 @@ CREATE TABLE IF NOT EXISTS history (
   log_id INTEGER, track_id INTEGER,
   kind TEXT, title TEXT, artist TEXT, source TEXT
 );
+CREATE TABLE IF NOT EXISTS shows (
+  id INTEGER PRIMARY KEY,
+  feed_url TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL, author TEXT,
+  auto_air INTEGER NOT NULL DEFAULT 1,
+  last_checked REAL, error TEXT,
+  added_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS episodes (
+  id INTEGER PRIMARY KEY,
+  show_id INTEGER NOT NULL,
+  guid TEXT NOT NULL,
+  title TEXT NOT NULL,
+  edition TEXT NOT NULL DEFAULT '',      -- e.g. "Cybersecurity Report", "A.I. News"
+  published REAL NOT NULL,
+  audio_url TEXT NOT NULL,
+  path TEXT, duration REAL, gain_db REAL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,                  -- new | ready | queued | aired | skipped | failed
+  UNIQUE(show_id, guid)
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -51,6 +73,8 @@ def conn() -> sqlite3.Connection:
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.executescript(SCHEMA)
+        if "episode_id" not in {r["name"] for r in _conn.execute("PRAGMA table_info(log)")}:
+            _conn.execute("ALTER TABLE log ADD COLUMN episode_id INTEGER")  # databases from milestone 1
         for k, v in config.DEFAULT_SETTINGS.items():
             _conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
     return _conn

@@ -9,6 +9,7 @@ def env(name: str, default: str = "") -> str:
 MUSIC_DIR = Path(env("MUSIC_DIR", "/music"))
 DATA_DIR = Path(env("DATA_DIR", "/data"))
 VOICE_DIR = DATA_DIR / "voice"
+SHOWS_DIR = DATA_DIR / "shows"
 DB_PATH = DATA_DIR / "skywave.db"
 
 STATION_NAME = env("STATION_NAME", "Skywave Radio")
@@ -29,6 +30,9 @@ ELEVENLABS_VOICE_ID = env("ELEVENLABS_VOICE_ID")
 ELEVENLABS_MODEL = env("ELEVENLABS_MODEL", "eleven_multilingual_v2")
 
 AUDIO_EXTS = {".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wav"}
+
+# Downloaded episodes are deleted after this many days.
+SHOW_KEEP_DAYS = int(env("SHOW_KEEP_DAYS", "14"))
 
 # How many items the log keeps ready ahead of air.
 LOG_AHEAD = 6
@@ -53,4 +57,7 @@ DEFAULT_SETTINGS = {
     "drops_enabled": "on",            # air Drops/ elements (the daily check-in) in rotation
     "drop_every_n_songs": "18",       # roughly every 70 minutes
     "drops_today_only": "off",        # on = a dated drop only airs on its own date
+    "songs_between_shows": "2",
+    # A show that is only on Spotify: played on the dashboard through Spotify's own player.
+    "spotify_show": "https://open.spotify.com/show/033JNI1rasI7PBObCVDCmk",
 }
