@@ -55,7 +55,7 @@ DEFAULT_SETTINGS = {
     "voice_talkover": "on",           # talk over the next song's intro instead of between songs
     "pool_lock": "",                  # "" = all music; e.g. "ultimix" = that DJ pool only
     "drops_enabled": "on",            # air Drops/ elements (the daily check-in) in rotation
-    "drop_every_n_songs": "18",       # roughly every 70 minutes
+    "drop_hours": "7,8,9,16,17,18",   # one show per listed hour; 3 morning, 3 evening
     "drops_today_only": "off",        # on = a dated drop only airs on its own date
     "songs_between_shows": "2",
     # A show that is only on Spotify: played on the dashboard through Spotify's own player.

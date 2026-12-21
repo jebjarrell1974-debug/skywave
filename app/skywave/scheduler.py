@@ -94,20 +94,54 @@ def songs_since_last_drop() -> int:
     return n
 
 
+def drop_hours() -> set[int]:
+    """The clock hours a show is allowed to air in, as whole numbers 0-23."""
+    raw = db.setting("drop_hours") or "7,8,9,16,17,18"
+    out = set()
+    for part in str(raw).replace(" ", "").split(","):
+        if not part:
+            continue
+        try:
+            h = int(part)
+        except ValueError:
+            continue
+        if 0 <= h <= 23:
+            out.add(h)
+    return out
+
+
 def due_drop() -> dict | None:
-    """The next Drops element to air, or None. Least-recently-played first, and NEVER the one
-    whose date is not today: a dated security check-in is wrong the moment the day turns."""
+    """The show to air right now, or None.
+
+    Jeb, 2026-12-21: *"Let's do one of those shows an hour. But not like every hour. Let's do
+    like 3 in the morning and 3 of them after, say, 4 p.m."* So this is a CLOCK rule, not a
+    spacing rule — exactly one show per listed hour, and nothing in the hours between. He also
+    said he should not have to *"go into the programmer and hit a button to make it play"*, so
+    nothing here waits on a human.
+    """
     if (db.setting("drops_enabled") or "off").strip().lower() != "on":
         return None
-    try:
-        every = int(db.setting("drop_every_n_songs") or 18)
-    except ValueError:
-        every = 18
-    if songs_since_last_drop() < every:
+
+    now = time.localtime()
+    if now.tm_hour not in drop_hours():
         return None
-    # Jeb, 2026-12-21: the BACKLOG airs too — "It's okay that it says December 19th."
-    # Date-gating is therefore OFF by default; `drops_today_only=on` brings it back for when
-    # the station stops being a test and a stale check-in would actually mislead someone.
+
+    drop_ids = {r["id"] for r in db.q("SELECT id FROM tracks WHERE category='Drops'")}
+    if not drop_ids:
+        return None
+
+    # ⚠️ ONE PER HOUR. Check aired history AND what is already queued: a show sitting in the
+    # log has not aired yet, so history alone would queue a second one on the next fill and
+    # play two back to back.
+    hour_start = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, now.tm_hour,
+                              0, 0, now.tm_wday, now.tm_yday, now.tm_isdst))
+    for r in db.q("SELECT track_id FROM history WHERE aired_at >= ?", (hour_start,)):
+        if dict(r).get("track_id") in drop_ids:
+            return None
+    for u in upcoming():
+        if u.get("track_id") in drop_ids:
+            return None
+
     today_only = (db.setting("drops_today_only") or "off").strip().lower() == "on"
     today = time.strftime("%Y-%m-%d")
     for r in db.q("""SELECT * FROM tracks WHERE enabled=1 AND category='Drops'
