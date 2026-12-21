@@ -1,5 +1,7 @@
 """Skywave control app: library, log, rotation, AI director, voice tracker, dashboard and API."""
+import html
 import logging
+import os
 import secrets
 import socket
 import threading
@@ -10,7 +12,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import RedirectResponse, HTMLResponse, FileResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
@@ -74,6 +76,19 @@ def _annotate(fields: dict, path: str) -> str:
     return f"annotate:{inner}:{path}"
 
 
+# On the public radio hostname, "/" must never reach the admin UI (it would just 401).
+# Middleware runs BEFORE route dependencies, so this redirects before auth is evaluated.
+PUBLIC_HOSTS = {"radio.kybercypher.com"}
+
+
+@app.middleware("http")
+async def _public_root_to_player(request: Request, call_next):
+    host = (request.headers.get("host") or "").split(":")[0].lower()
+    if host in PUBLIC_HOSTS and request.url.path in ("/", ""):
+        return RedirectResponse("/listen", status_code=302)
+    return await call_next(request)
+
+
 @app.get("/playout/next", response_class=PlainTextResponse, dependencies=[Depends(playout)])
 def playout_next() -> str:
     item = scheduler.pop_next()
@@ -85,6 +100,12 @@ def playout_next() -> str:
     if item["kind"] == "voice":
         return _annotate({"skywave_id": item["id"], "title": "DJ break",
                           "artist": db.setting("station_name")}, item["path"])
+    # A baked talk-over is already levelled and already has the track gain in it,
+    # so it must NOT be amplified again.
+    baked = item.get("path")
+    if baked and os.path.exists(baked):
+        return _annotate({"skywave_id": item["id"], "title": item.get("title"),
+                          "artist": item.get("artist")}, baked)
     gain = item.get("gain_db")
     return _annotate({"skywave_id": item["id"],
                       "liq_amplify": f"{gain:.2f} dB" if gain is not None else None}, item["track_path"])
@@ -271,3 +292,59 @@ def voice_break(s: Say) -> dict:
                               position=pos)
     threading.Thread(target=voice.render_pending, daemon=True).start()
     return {"log_id": log_id}
+
+
+LISTEN_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>%(station)s</title>
+<style>
+ :root{--bg:#0a0d12;--fg:#e8eaf0;--dim:#8891a4;--accent:#39d0d8;--line:#1d242e}
+ *{box-sizing:border-box}
+ body{margin:0;min-height:100vh;background:var(--bg);color:var(--fg);
+      font:16px/1.5 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+      display:grid;place-items:center;padding:24px}
+ .card{width:100%%;max-width:440px;text-align:center}
+ .station{font-size:13px;letter-spacing:.22em;text-transform:uppercase;color:var(--accent);margin-bottom:28px}
+ .live{display:inline-flex;align-items:center;gap:7px;font-size:11px;letter-spacing:.14em;
+       text-transform:uppercase;color:var(--dim);margin-bottom:18px}
+ .dot{width:7px;height:7px;border-radius:50%%;background:#e0483d;animation:p 2s ease-in-out infinite}
+ @keyframes p{0%%,100%%{opacity:1}50%%{opacity:.25}}
+ #title{font-size:25px;font-weight:600;margin:0 0 6px;overflow-wrap:anywhere}
+ #artist{font-size:17px;color:var(--dim);margin:0 0 34px;overflow-wrap:anywhere}
+ button{appearance:none;border:1px solid var(--line);background:#121820;color:var(--fg);
+        width:84px;height:84px;border-radius:50%%;cursor:pointer;font-size:27px;line-height:1;
+        transition:.15s;display:grid;place-items:center;margin:0 auto}
+ button:hover{border-color:var(--accent);color:var(--accent)}
+ .hint{margin-top:26px;font-size:12px;color:var(--dim)}
+ a{color:var(--dim)}
+</style></head>
+<body><div class="card">
+ <div class="station">%(station)s</div>
+ <div class="live"><span class="dot"></span><span>On air</span></div>
+ <h1 id="title">&hellip;</h1>
+ <p id="artist"></p>
+ <button id="b" aria-label="Play">&#9654;</button>
+ <audio id="a" preload="none" src="/radio.mp3"></audio>
+ <div class="hint">Direct stream: <a href="/radio.mp3">/radio.mp3</a></div>
+</div>
+<script>
+ const a=document.getElementById('a'),b=document.getElementById('b');
+ b.onclick=()=>{ if(a.paused){ a.src='/radio.mp3?t='+Date.now(); a.play(); b.innerHTML='&#10073;&#10073;'; }
+                 else { a.pause(); b.innerHTML='&#9654;'; } };
+ async function now(){
+   try{ const r=await fetch('/api/public/nowplaying',{cache:'no-store'}); const d=await r.json();
+        if(d && d.now){ document.getElementById('title').textContent=d.now.title||'';
+                        document.getElementById('artist').textContent=d.now.artist||''; }
+   }catch(e){}
+ }
+ now(); setInterval(now,10000);
+</script></body></html>"""
+
+
+@app.get("/listen", response_class=HTMLResponse)
+def listen() -> str:
+    """Public player page. Deliberately NO admin dependency, and the only app route
+    the radio tunnel exposes besides /api/public/nowplaying."""
+    return LISTEN_PAGE % {"station": html.escape(db.setting("station_name") or "Skywave Radio")}

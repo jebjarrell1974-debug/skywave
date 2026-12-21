@@ -1,6 +1,7 @@
 """The log: what plays next. Rotation rules fill it; the AI director can fill it instead;
 humans can always insert, remove and reorder items."""
 import logging
+import re
 import random
 import threading
 import time
@@ -33,6 +34,12 @@ def _blocked() -> tuple[set[str], set[int]]:
     return artists, tracks
 
 
+def pool_lock() -> str | None:
+    """Genre lock: when set, the rotation plays ONLY tracks from that DJ pool."""
+    v = (db.setting("pool_lock") or "").strip().lower()
+    return v or None
+
+
 def eligible(category: str | None = None, limit: int = 200) -> list[dict]:
     artists, tracks = _blocked()
     sql = "SELECT * FROM tracks WHERE enabled=1"
@@ -40,6 +47,10 @@ def eligible(category: str | None = None, limit: int = 200) -> list[dict]:
     if category:
         sql += " AND category=?"
         args.append(category)
+    lock = pool_lock()
+    if lock:
+        sql += " AND pool=?"
+        args.append(lock)
     sql += " ORDER BY COALESCE(last_played, 0) ASC, play_count ASC"
     out = []
     for r in db.q(sql, args):
@@ -67,6 +78,48 @@ def _clock_position() -> int:
     return int(r["value"]) if r else 0
 
 
+def songs_since_last_drop() -> int:
+    """Songs since the last Drops element, counting aired history plus what is already queued,
+    so a drop that is merely SCHEDULED still pushes the next one away."""
+    rows = [dict(r) for r in db.q(
+        "SELECT track_id FROM history ORDER BY aired_at DESC LIMIT 60")]
+    drop_ids = {r["id"] for r in db.q("SELECT id FROM tracks WHERE category='Drops'")}
+    items = list(reversed(rows)) + [{"track_id": u.get("track_id")} for u in upcoming()]
+    n = 0
+    for it in reversed(items):
+        if it.get("track_id") in drop_ids:
+            break
+        n += 1
+    return n
+
+
+def due_drop() -> dict | None:
+    """The next Drops element to air, or None. Least-recently-played first, and NEVER the one
+    whose date is not today: a dated security check-in is wrong the moment the day turns."""
+    if (db.setting("drops_enabled") or "off").strip().lower() != "on":
+        return None
+    try:
+        every = int(db.setting("drop_every_n_songs") or 18)
+    except ValueError:
+        every = 18
+    if songs_since_last_drop() < every:
+        return None
+    # Jeb, 2026-12-21: the BACKLOG airs too — "It's okay that it says December 19th."
+    # Date-gating is therefore OFF by default; `drops_today_only=on` brings it back for when
+    # the station stops being a test and a stale check-in would actually mislead someone.
+    today_only = (db.setting("drops_today_only") or "off").strip().lower() == "on"
+    today = time.strftime("%Y-%m-%d")
+    for r in db.q("""SELECT * FROM tracks WHERE enabled=1 AND category='Drops'
+                     ORDER BY COALESCE(last_played,0) ASC"""):
+        d = dict(r)
+        if today_only:
+            m = re.search(r"(\d{4}-\d{2}-\d{2})", d["path"])
+            if m and m.group(1) != today:
+                continue
+        return d
+    return None
+
+
 def pick_by_rotation() -> dict | None:
     clock = _clock()
     if not clock:
@@ -79,9 +132,16 @@ def pick_by_rotation() -> dict | None:
             db.set_setting("clock_pos", str((pos + step + 1) % len(clock)))
             return random.choice(cands)
     # Rules too strict for a small library: relax to least-recently-played overall.
-    any_track = db.q1("""SELECT * FROM tracks WHERE enabled=1
-                         AND id NOT IN (SELECT track_id FROM log WHERE status IN ('ready','pending') AND track_id IS NOT NULL)
-                         ORDER BY COALESCE(last_played,0) ASC LIMIT 1""")
+    # ⚠️ The genre lock is NOT relaxed here — a lock the fallback ignores is not a lock.
+    lock = pool_lock()
+    sql = """SELECT * FROM tracks WHERE enabled=1
+             AND id NOT IN (SELECT track_id FROM log WHERE status IN ('ready','pending') AND track_id IS NOT NULL)"""
+    args: list = []
+    if lock:
+        sql += " AND pool=?"
+        args.append(lock)
+    sql += " ORDER BY COALESCE(last_played,0) ASC LIMIT 1"
+    any_track = db.q1(sql, args)
     return dict(any_track) if any_track else None
 
 
@@ -133,6 +193,18 @@ def fill(target: int) -> None:
             guard += 1
             if voice.enabled() and songs_since_last_voice_in_log() >= int(db.setting("voice_every_n_songs") or 3):
                 append("voice", status="pending", source="rotation")
+                # ⚠️ Always put a song BEHIND the break, even if that overshoots the target.
+                # A break is appended at the tail, and the worker renders it in the same tick;
+                # with no song after it, talkover._next_song_row() finds no host track and the
+                # break silently degrades to a standalone bedded one. Ignoring the target here
+                # is what guarantees the host always has a record to talk over.
+                nxt = pick_by_rotation()
+                if nxt:
+                    append("song", nxt["id"])
+                continue
+            d = due_drop()
+            if d:
+                append("song", d["id"], source="drop", note="daily drop")
                 continue
             t = pick_by_rotation()
             if not t:

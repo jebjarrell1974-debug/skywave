@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 app/.ccr-ca.crt
 app/Dockerfile.sandbox
+.stage-forge/

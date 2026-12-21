@@ -20,6 +20,9 @@ LIQUIDSOAP_HOST = env("LIQUIDSOAP_HOST", "playout")
 LIQUIDSOAP_PORT = int(env("LIQUIDSOAP_PORT", "1234"))
 
 ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY")
+# Point the Anthropic SDK at a compatible proxy (the fleet's LiteLLM) so the AI
+# director runs on hardware Jeb already pays for instead of a metered API key.
+ANTHROPIC_BASE_URL = env("ANTHROPIC_BASE_URL")
 CLAUDE_MODEL = env("CLAUDE_MODEL", "claude-opus-5-5")
 ELEVENLABS_API_KEY = env("ELEVENLABS_API_KEY")
 ELEVENLABS_VOICE_ID = env("ELEVENLABS_VOICE_ID")
@@ -40,4 +43,14 @@ DEFAULT_SETTINGS = {
     "ai_director": "off",
     "voice_tracking": "off",
     "voice_every_n_songs": "3",
+    "voice_writer": "local",          # local = scriptwriter (no API key, no cost) | ai = Claude
+    "voice_budget_chars": "100000",   # ⛔ hard ElevenLabs ceiling: 1 character = 1 credit
+    "voice_chars_spent": "0",
+    "voice_bed": "on",                # music bed under every spoken break
+    "voice_target_lufs": "-14",       # match the station's own level, not a textbook -16
+    "voice_talkover": "on",           # talk over the next song's intro instead of between songs
+    "pool_lock": "",                  # "" = all music; e.g. "ultimix" = that DJ pool only
+    "drops_enabled": "on",            # air Drops/ elements (the daily check-in) in rotation
+    "drop_every_n_songs": "18",       # roughly every 70 minutes
+    "drops_today_only": "off",        # on = a dated drop only airs on its own date
 }

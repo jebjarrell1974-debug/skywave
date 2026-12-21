@@ -7,7 +7,7 @@ from pathlib import Path
 
 import mutagen
 
-from . import config, db
+from . import config, db, onair
 
 log = logging.getLogger("skywave.library")
 
@@ -89,17 +89,19 @@ def scan(measure_loudness: bool = True) -> dict:
         t = read_tags(p)
         gain = measure_gain(p) if measure_loudness else None
         cat = category_for(p)
+        # which DJ pool this came from — checks the filename too, the brand is often only there
+        pool = onair.pool_key(t["title"] or "", p.name)
         if row:
             db.ex("""UPDATE tracks SET title=?, artist=?, album=?, genre=?, year=?, duration=?, category=?,
-                     gain_db=COALESCE(?, gain_db), mtime=?, enabled=1 WHERE id=?""",
+                     gain_db=COALESCE(?, gain_db), pool=?, mtime=?, enabled=1 WHERE id=?""",
                   (t["title"], t["artist"], t["album"], t["genre"], t["year"], t["duration"], cat, gain,
-                   mtime, row["id"]))
+                   pool, mtime, row["id"]))
             updated += 1
         else:
             db.ex("""INSERT INTO tracks(path, title, artist, album, genre, year, duration, category, gain_db,
-                     added_at, mtime) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                     pool, added_at, mtime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                   (sp, t["title"], t["artist"], t["album"], t["genre"], t["year"], t["duration"], cat, gain,
-                   now, mtime))
+                   pool, now, mtime))
             added += 1
     removed = 0
     for r in db.q("SELECT id, path FROM tracks WHERE enabled=1"):

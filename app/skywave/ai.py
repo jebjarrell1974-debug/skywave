@@ -16,7 +16,10 @@ def available() -> bool:
 def client() -> anthropic.Anthropic:
     global _client
     if _client is None:
-        _client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
+        kw = {"api_key": config.ANTHROPIC_API_KEY}
+        if config.ANTHROPIC_BASE_URL:
+            kw["base_url"] = config.ANTHROPIC_BASE_URL
+        _client = anthropic.Anthropic(**kw)
     return _client
 
 
